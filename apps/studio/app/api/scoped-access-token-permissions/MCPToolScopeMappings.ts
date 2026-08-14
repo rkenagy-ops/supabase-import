@@ -1,57 +1,6 @@
-import { constants, permissions } from '@supabase/shared-types'
+import { permissions } from '@supabase/shared-types'
 
 import { McpMap } from '@/data/scoped-access-tokens/permission-scope-map-query'
-
-const { OAuthScope } = constants
-
-type OAuthScopeValue = (typeof OAuthScope)[keyof typeof OAuthScope]
-
-// Manually extracted from platform mcp controller code. Each tool maps to alternative OAuth-scope
-// groups with the same semantics as ScopeGroupAlternatives: a token can call the tool when it
-// holds ALL scopes of at least ONE group (OR between groups, AND within a group). Most tools
-// assert a single scope; execute_sql asserts database:read OR database:write depending on the
-// session's read_only mode (mcp.controller.ts), so it carries two alternatives.
-const MCPToolOAuthScopeMapping: Record<string, OAuthScopeValue[][]> = {
-  apply_migration: [[OAuthScope.DATABASE_WRITE]],
-  // Computes a local confirmation hash without calling the platform — no scope gates it.
-  confirm_cost: [[]],
-  create_branch: [[OAuthScope.ENVIRONMENT_WRITE]],
-  create_project: [[OAuthScope.PROJECTS_WRITE]],
-  delete_branch: [[OAuthScope.ENVIRONMENT_WRITE]],
-  deploy_edge_function: [[OAuthScope.EDGE_FUNCTIONS_WRITE]],
-  execute_sql: [[OAuthScope.DATABASE_READ], [OAuthScope.DATABASE_WRITE]],
-  generate_typescript_types: [[OAuthScope.DATABASE_READ]],
-  get_advisors: [[OAuthScope.DATABASE_READ]],
-  // Calls getOrganization + listProjects to price a project, so it needs both read scopes.
-  // (The type=branch path returns a constant with no platform call; gating on the project
-  // path's scopes fails closed for branch-only pricing, which is fine for advisory display.)
-  get_cost: [[OAuthScope.ORGANIZATIONS_READ, OAuthScope.PROJECTS_READ]],
-  get_edge_function: [[OAuthScope.EDGE_FUNCTIONS_READ]],
-  get_logs: [[OAuthScope.ANALYTICS_READ]],
-  get_organization: [[OAuthScope.ORGANIZATIONS_READ]],
-  get_project: [[OAuthScope.PROJECTS_READ]],
-  get_project_url: [[OAuthScope.PROJECTS_READ]],
-  get_publishable_keys: [[OAuthScope.SECRETS_READ]],
-  get_storage_config: [[OAuthScope.STORAGE_READ]],
-  list_branches: [[OAuthScope.ENVIRONMENT_READ]],
-  list_edge_functions: [[OAuthScope.EDGE_FUNCTIONS_READ]],
-  // Runs through executeSql with read_only forced true.
-  list_extensions: [[OAuthScope.DATABASE_READ]],
-  list_migrations: [[OAuthScope.DATABASE_READ]],
-  list_organizations: [[OAuthScope.ORGANIZATIONS_READ]],
-  list_projects: [[OAuthScope.PROJECTS_READ]],
-  list_storage_buckets: [[OAuthScope.STORAGE_READ]],
-  // Runs through executeSql with read_only forced true.
-  list_tables: [[OAuthScope.DATABASE_READ]],
-  merge_branch: [[OAuthScope.ENVIRONMENT_WRITE]],
-  pause_project: [[OAuthScope.PROJECTS_WRITE]],
-  rebase_branch: [[OAuthScope.ENVIRONMENT_WRITE]],
-  reset_branch: [[OAuthScope.ENVIRONMENT_WRITE]],
-  restore_project: [[OAuthScope.PROJECTS_WRITE]],
-  // Queries the public content API — no scope gates it.
-  search_docs: [[]],
-  update_storage_config: [[OAuthScope.STORAGE_WRITE]],
-}
 
 type ExtractIds<T> = {
   [K in keyof T]: {
@@ -59,146 +8,102 @@ type ExtractIds<T> = {
   }
 }
 const FGA_PERMISSIONS = Object.fromEntries(
-  Object.entries(permissions.FgaPermissions).map(([group, permissions]) => [
+  Object.entries(permissions.FgaPermissions).map(([group, groupPermissions]) => [
     group,
-    Object.fromEntries(Object.entries(permissions).map(([key, { id }]) => [key, id])),
+    Object.fromEntries(Object.entries(groupPermissions).map(([key, { id }]) => [key, id])),
   ])
 ) as ExtractIds<typeof permissions.FgaPermissions>
 
-// Duplicated from platform (packages/api-core/src/lib/permissions/fga-permissions.ts)
-// Ideally, this could be exported from @supabase/shared-types
-export const legacyOauthScopeToFgaPermissionMap: Record<string, string[]> = {
-  'analytics:read': [
-    FGA_PERMISSIONS.PROJECT.ANALYTICS_LOGS_READ,
-    FGA_PERMISSIONS.PROJECT.ANALYTICS_USAGE_READ,
-  ],
-  'analytics:write': [],
-  'analytics_config:read': [FGA_PERMISSIONS.PROJECT.ANALYTICS_CONFIG_READ],
-  'analytics_config:write': [FGA_PERMISSIONS.PROJECT.ANALYTICS_CONFIG_WRITE],
-  'auth:read': [FGA_PERMISSIONS.PROJECT.AUTH_CONFIG_READ],
-  // Note(Hieu) Auth:write scope grants access to all auth config endpoints.
-  // However, one endpoint requires minimum administrator role, so this oauth scope must also include the FGA PROJECT.ADMIN_WRITE permission
-  'auth:write': [FGA_PERMISSIONS.PROJECT.ADMIN_WRITE, FGA_PERMISSIONS.PROJECT.AUTH_CONFIG_WRITE],
-  'database:read': [
-    FGA_PERMISSIONS.USER.SNIPPETS_READ,
-    FGA_PERMISSIONS.PROJECT.ADVISORS_READ,
-    FGA_PERMISSIONS.PROJECT.BACKUPS_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_CONFIG_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_JIT_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_MIGRATIONS_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_POOLING_CONFIG_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_READONLY_CONFIG_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_SSL_CONFIG_READ,
-    FGA_PERMISSIONS.PROJECT.SNIPPETS_READ,
-  ],
-  'database:write': [
-    FGA_PERMISSIONS.PROJECT.ADMIN_WRITE,
-    FGA_PERMISSIONS.PROJECT.BACKUPS_WRITE,
-    // Note(Hieu): Include database read permission here to align with the project query endpoint.
-    // RLS and FGA guard this endpoint with database read first, then perform an additional check for write queries.
-    // The OAuth guard requires database write directly, which causes a discrepancy error if we don't include read here.
-    FGA_PERMISSIONS.PROJECT.DATABASE_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_WRITE,
-    FGA_PERMISSIONS.PROJECT.DATABASE_CONFIG_WRITE,
-    FGA_PERMISSIONS.PROJECT.DATABASE_MIGRATIONS_WRITE,
-    FGA_PERMISSIONS.PROJECT.DATABASE_POOLING_CONFIG_WRITE,
-    FGA_PERMISSIONS.PROJECT.DATABASE_READONLY_CONFIG_WRITE,
-    FGA_PERMISSIONS.PROJECT.DATABASE_SSL_CONFIG_WRITE,
-    FGA_PERMISSIONS.PROJECT.DATABASE_WEBHOOKS_CONFIG_WRITE,
-  ],
-  'domains:read': [
-    FGA_PERMISSIONS.PROJECT.CUSTOM_DOMAIN_READ,
-    FGA_PERMISSIONS.PROJECT.VANITY_SUBDOMAIN_READ,
-  ],
-  'domains:write': [
-    FGA_PERMISSIONS.PROJECT.CUSTOM_DOMAIN_WRITE,
-    FGA_PERMISSIONS.PROJECT.VANITY_SUBDOMAIN_WRITE,
-  ],
-  'edge_functions:read': [FGA_PERMISSIONS.PROJECT.EDGE_FUNCTIONS_READ],
-  'edge_functions:write': [FGA_PERMISSIONS.PROJECT.EDGE_FUNCTIONS_WRITE],
-  'environment:read': [
-    FGA_PERMISSIONS.PROJECT.ACTION_RUNS_READ,
-    FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_READ,
-    FGA_PERMISSIONS.PROJECT.BRANCHING_PRODUCTION_READ,
-  ],
-  'environment:write': [
-    FGA_PERMISSIONS.PROJECT.ACTION_RUNS_WRITE,
-    FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_CREATE,
-    FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_DELETE,
-    FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_WRITE,
-    FGA_PERMISSIONS.PROJECT.BRANCHING_PRODUCTION_CREATE,
-    FGA_PERMISSIONS.PROJECT.BRANCHING_PRODUCTION_DELETE,
-    FGA_PERMISSIONS.PROJECT.BRANCHING_PRODUCTION_WRITE,
-  ],
-  'organizations:read': [
-    FGA_PERMISSIONS.USER.ORGANIZATIONS_READ,
-    FGA_PERMISSIONS.ORGANIZATION.ADMIN_READ,
-    FGA_PERMISSIONS.ORGANIZATION.MEMBERS_READ,
-  ],
-  'organizations:write': [],
-  'projects:read': [
-    FGA_PERMISSIONS.USER.PROJECTS_READ,
-    FGA_PERMISSIONS.ORGANIZATION.PROJECTS_READ,
-    FGA_PERMISSIONS.PROJECT.ADMIN_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_NETWORK_BANS_READ,
-    FGA_PERMISSIONS.PROJECT.DATABASE_NETWORK_RESTRICTIONS_READ,
-  ],
-  'projects:write': [
-    FGA_PERMISSIONS.ORGANIZATION.ADMIN_WRITE,
-    FGA_PERMISSIONS.ORGANIZATION.PROJECTS_CREATE,
-    FGA_PERMISSIONS.PROJECT.ADMIN_WRITE,
-    FGA_PERMISSIONS.PROJECT.DATABASE_NETWORK_BANS_WRITE,
-    FGA_PERMISSIONS.PROJECT.DATABASE_NETWORK_RESTRICTIONS_WRITE,
-  ],
-  'rest:read': [FGA_PERMISSIONS.PROJECT.DATA_API_CONFIG_READ],
-  'rest:write': [FGA_PERMISSIONS.PROJECT.DATA_API_CONFIG_WRITE],
-  'secrets:read': [
-    FGA_PERMISSIONS.PROJECT.API_GATEWAY_KEYS_READ,
-    FGA_PERMISSIONS.PROJECT.AUTH_SIGNING_KEYS_READ,
-    FGA_PERMISSIONS.PROJECT.EDGE_FUNCTIONS_SECRETS_READ,
-  ],
-  'secrets:write': [
-    FGA_PERMISSIONS.PROJECT.API_GATEWAY_KEYS_WRITE,
-    FGA_PERMISSIONS.PROJECT.AUTH_SIGNING_KEYS_WRITE,
-    FGA_PERMISSIONS.PROJECT.EDGE_FUNCTIONS_SECRETS_WRITE,
-  ],
-  'storage:read': [
-    FGA_PERMISSIONS.PROJECT.STORAGE_READ,
-    FGA_PERMISSIONS.PROJECT.STORAGE_CONFIG_READ,
-  ],
-  'storage:write': [
-    FGA_PERMISSIONS.PROJECT.STORAGE_WRITE,
-    FGA_PERMISSIONS.PROJECT.STORAGE_CONFIG_WRITE,
-  ],
-}
-
 /*
- * Build a map of MCP tools/FGA permissions by expanding each OAuth-scope group to the FGA
- * permissions it implies:
- * {
- *    execute_sql: [["snippets_read", "database_read", ...], ["project_admin_write", ...]]
- * }
- * Groups are expanded independently, preserving the OR-of-AND structure. A group is an AND, so it
- * is kept only when every one of its scopes maps to at least one FGA permission — a partial
- * expansion would weaken the requirement (e.g. [ORGANIZATIONS_READ, PROJECTS_READ] shrinking to
- * projects_read alone). A group with any unmapped scope is dropped whole, so the tool stays gated
- * rather than becoming ungated; an explicitly empty group ([]) is the deliberate ungated marker
- * and is vacuously kept.
- * The code is duplicated from platform until we find a better way to share those mappings
+ * Transcribed directly from platform's MCP controller (mcp.controller.ts, the
+ * @supabase/mcp-server-supabase@0.8.1 version the platform pins): each tool's
+ * `assertFgaPermissions([...])` call(s). This is the actual runtime gate for MCP tool calls, and it
+ * is NOT always the same as the equivalent REST endpoint's `x-fga-permissions` annotation — see
+ * create_branch and get_cost below, where the two diverge — so it must be hand-maintained against
+ * the controller source rather than derived from the OpenAPI spec.
+ *
+ * Update this whenever the platform bumps @supabase/mcp-server-supabase or changes
+ * mcp.controller.ts.
  */
-export const expandOAuthScopeGroups = (
-  oAuthScopeGroups: string[][],
-  fgaPermissionMap: Record<string, string[]>
-): string[][] =>
-  oAuthScopeGroups
-    .filter((group) => group.every((oAuthScope) => (fgaPermissionMap[oAuthScope] ?? []).length > 0))
-    .map((group) => group.flatMap((oAuthScope) => fgaPermissionMap[oAuthScope] ?? []))
+export const MCPToolScopeMappings: McpMap = {
+  // --- account ---
+  list_organizations: [[FGA_PERMISSIONS.USER.ORGANIZATIONS_READ]],
+  get_organization: [[FGA_PERMISSIONS.ORGANIZATION.ADMIN_READ]],
+  list_projects: [[FGA_PERMISSIONS.USER.PROJECTS_READ]],
+  get_project: [[FGA_PERMISSIONS.PROJECT.ADMIN_READ]],
+  create_project: [[FGA_PERMISSIONS.ORGANIZATION.PROJECTS_CREATE]],
+  pause_project: [[FGA_PERMISSIONS.PROJECT.ADMIN_WRITE]],
+  restore_project: [[FGA_PERMISSIONS.PROJECT.ADMIN_WRITE]],
 
-export const MCPToolScopeMappings = Object.entries(MCPToolOAuthScopeMapping).reduce(
-  (acc, [mcpTool, oAuthScopeGroups]) => {
-    acc[mcpTool] = expandOAuthScopeGroups(oAuthScopeGroups, legacyOauthScopeToFgaPermissionMap)
-    return acc
-  },
-  {} as McpMap
-)
+  // --- branching ---
+  // listBranches has no direct assertFgaPermissions call (uses getBranchReadAccess instead), but
+  // requires at least development or production read, matching the v1 list-branches gate.
+  list_branches: [
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_READ],
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_PRODUCTION_READ],
+  ],
+  // createBranch always creates a development branch, so — unlike the REST endpoint's annotation,
+  // which also offers a production-create alternative — only development create gates it.
+  create_branch: [[FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_CREATE]],
+  // delete/merge/reset/rebase all check whichever of development/production the target branch
+  // actually is (assertBranchFgaPermission), so both alternatives are offered.
+  delete_branch: [
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_DELETE],
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_PRODUCTION_DELETE],
+  ],
+  merge_branch: [
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_WRITE],
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_PRODUCTION_WRITE],
+  ],
+  reset_branch: [
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_WRITE],
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_PRODUCTION_WRITE],
+  ],
+  // Implemented via pushBranch, same dev/prod write check as merge/reset.
+  rebase_branch: [
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_DEVELOPMENT_WRITE],
+    [FGA_PERMISSIONS.PROJECT.BRANCHING_PRODUCTION_WRITE],
+  ],
+
+  // --- database ---
+  // The controller's outer gate is DATABASE_READ for every call, read or write; writes are
+  // additionally gated by DATABASE_WRITE deeper inside executeProjectDatabaseQuery. Since this UI
+  // never grants database_write without database_read, one database_read group covers both.
+  execute_sql: [[FGA_PERMISSIONS.PROJECT.DATABASE_READ]],
+  // Both run through executeSql with read_only forced true, so they gate the same as execute_sql.
+  list_extensions: [[FGA_PERMISSIONS.PROJECT.DATABASE_READ]],
+  list_tables: [[FGA_PERMISSIONS.PROJECT.DATABASE_READ]],
+  list_migrations: [[FGA_PERMISSIONS.PROJECT.DATABASE_MIGRATIONS_READ]],
+  apply_migration: [[FGA_PERMISSIONS.PROJECT.DATABASE_MIGRATIONS_WRITE]],
+
+  // --- debugging ---
+  get_logs: [[FGA_PERMISSIONS.PROJECT.ANALYTICS_LOGS_READ]],
+  // Security and performance advisors are gated identically.
+  get_advisors: [[FGA_PERMISSIONS.PROJECT.ADVISORS_READ]],
+
+  // --- development ---
+  generate_typescript_types: [[FGA_PERMISSIONS.PROJECT.DATABASE_READ]],
+  get_project_url: [[FGA_PERMISSIONS.PROJECT.ADMIN_READ]],
+  get_publishable_keys: [[FGA_PERMISSIONS.PROJECT.API_GATEWAY_KEYS_READ]],
+
+  // --- functions ---
+  list_edge_functions: [[FGA_PERMISSIONS.PROJECT.EDGE_FUNCTIONS_READ]],
+  get_edge_function: [[FGA_PERMISSIONS.PROJECT.EDGE_FUNCTIONS_READ]],
+  deploy_edge_function: [[FGA_PERMISSIONS.PROJECT.EDGE_FUNCTIONS_WRITE]],
+
+  // --- storage ---
+  get_storage_config: [[FGA_PERMISSIONS.PROJECT.STORAGE_CONFIG_READ]],
+  update_storage_config: [[FGA_PERMISSIONS.PROJECT.STORAGE_CONFIG_WRITE]],
+  list_storage_buckets: [[FGA_PERMISSIONS.PROJECT.STORAGE_READ]],
+
+  // --- built by the mcp-server-supabase package on top of the platform primitives above, not its
+  //     own controller assertion ---
+  // Calls getOrganization (ORGANIZATION.ADMIN_READ) + listProjects (USER.PROJECTS_READ) to price a
+  // project, and needs both together.
+  get_cost: [[FGA_PERMISSIONS.ORGANIZATION.ADMIN_READ, FGA_PERMISSIONS.USER.PROJECTS_READ]],
+
+  // Computes a local confirmation hash without calling the platform — no gate.
+  confirm_cost: [[]],
+  // Queries the public content API — no gate.
+  search_docs: [[]],
+}

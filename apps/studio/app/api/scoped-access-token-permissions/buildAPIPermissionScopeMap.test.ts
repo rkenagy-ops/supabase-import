@@ -6,7 +6,7 @@ import {
   buildAPIPermissionScopeMap,
   getScopesAndEndpointsForAPI,
 } from './buildAPIPermissionScopeMap'
-import { expandOAuthScopeGroups, MCPToolScopeMappings } from './MCPToolScopeMappings'
+import { MCPToolScopeMappings } from './MCPToolScopeMappings'
 import { type ScopeMap } from '@/data/scoped-access-tokens/permission-scope-map-query'
 import { mswServer } from '@/tests/lib/msw'
 
@@ -136,44 +136,50 @@ describe('addMCPToolsToScopes', () => {
 })
 
 describe('MCPToolScopeMappings', () => {
-  // Platform gates execute_sql on database:read OR database:write depending on the MCP session's
-  // read_only mode (mcp.controller.ts), so the derived requirement must be two alternatives — a
-  // single conjunctive group would hide the tool from read-only tokens the platform accepts.
-  test('execute_sql derives the database:read bundle OR the database:write bundle', () => {
-    expect(MCPToolScopeMappings.execute_sql).toHaveLength(2)
-    const [readGroup, writeGroup] = MCPToolScopeMappings.execute_sql
-    expect(readGroup).toContain('database_read')
-    expect(readGroup).not.toContain('database_write')
-    expect(writeGroup).toContain('database_write')
+  // Transcribed straight from mcp.controller.ts: executeSql's outer guard is DATABASE_READ for
+  // every call (read or write) — DATABASE_WRITE is checked deeper inside
+  // executeProjectDatabaseQuery for writes only, not at this layer — so a single group is correct,
+  // not an OR with database_write.
+  test('execute_sql requires only database_read', () => {
+    expect(MCPToolScopeMappings.execute_sql).toEqual([['database_read']])
   })
 
   test('single-scope tools derive a single conjunctive group', () => {
-    expect(MCPToolScopeMappings.apply_migration).toHaveLength(1)
-    expect(MCPToolScopeMappings.apply_migration[0]).toContain('database_write')
+    expect(MCPToolScopeMappings.apply_migration).toEqual([['database_migrations_write']])
   })
 
-  test('tools without a platform scope gate stay ungated ([[]]), not disabled ([])', () => {
+  test('tools without a platform call stay ungated ([[]]), not disabled ([])', () => {
     expect(MCPToolScopeMappings.confirm_cost).toEqual([[]])
     expect(MCPToolScopeMappings.search_docs).toEqual([[]])
   })
 
-  // A group is an AND: expanding only its mapped scopes would weaken the requirement (e.g.
-  // [organizations:read, projects:read] shrinking to projects_read alone) and report the tool
-  // enabled for an incomplete grant.
-  test('a group with any unmapped scope is dropped whole, not partially expanded', () => {
-    const map = { 'projects:read': ['projects_read'] }
+  // create_branch always creates a development branch (mcp.controller.ts only ever checks
+  // BRANCHING_DEVELOPMENT_CREATE), unlike the REST endpoint's annotation which also offers a
+  // production-create alternative — the two guards genuinely differ here.
+  test('create_branch requires only development create, unlike its REST endpoint', () => {
+    expect(MCPToolScopeMappings.create_branch).toEqual([['branching_development_create']])
+  })
 
-    expect(expandOAuthScopeGroups([['organizations:read', 'projects:read']], map)).toEqual([])
-    // Other alternatives and the ungated marker survive the drop untouched.
-    expect(expandOAuthScopeGroups([['organizations:read'], ['projects:read'], []], map)).toEqual([
-      ['projects_read'],
-      [],
+  // delete/merge/reset/rebase check whichever of development/production the target branch is
+  // (assertBranchFgaPermission), so both alternatives are offered.
+  test('branch mutation tools offer the development OR production alternative', () => {
+    expect(MCPToolScopeMappings.delete_branch).toEqual([
+      ['branching_development_delete'],
+      ['branching_production_delete'],
+    ])
+    expect(MCPToolScopeMappings.rebase_branch).toEqual([
+      ['branching_development_write'],
+      ['branching_production_write'],
     ])
   })
 
-  // Guards the OAuth-scope -> legacy-map join: a scope key drifting out of the legacy map must
-  // not inject undefined into the payload (flatMap doesn't flatten it) or silently disable a
-  // gated tool by dropping all its groups.
+  // get_cost calls getOrganization (organization_admin_read) + the generic account-wide
+  // listProjects (projects_read, not the org-scoped organization_projects_read) and needs both
+  // together — a single AND group, not two independent alternatives.
+  test('get_cost requires both organization and account-wide project read together', () => {
+    expect(MCPToolScopeMappings.get_cost).toEqual([['organization_admin_read', 'projects_read']])
+  })
+
   test('every derived group is non-empty strings, and only the ungated tools lack scopes', () => {
     const ungated = ['confirm_cost', 'search_docs']
     for (const [tool, groups] of Object.entries(MCPToolScopeMappings)) {
@@ -187,16 +193,9 @@ describe('MCPToolScopeMappings', () => {
     }
   })
 
-  test('get_cost requires both organization and project read bundles together', () => {
-    expect(MCPToolScopeMappings.get_cost).toHaveLength(1)
-    expect(MCPToolScopeMappings.get_cost[0]).toEqual(
-      expect.arrayContaining(['organizations_read', 'projects_read'])
-    )
-  })
-
   // Drift guard: the exact tool registry of @supabase/mcp-server-supabase@0.8.1, the version the
   // platform pins. When the platform bumps the MCP server, this list (and the mapping) must be
-  // re-derived from the controller's assertMcpOAuthScope calls.
+  // re-derived from the controller's assertFgaPermissions calls.
   test('covers exactly the tool registry of the deployed MCP server', () => {
     expect(Object.keys(MCPToolScopeMappings).sort()).toEqual([
       'apply_migration',
