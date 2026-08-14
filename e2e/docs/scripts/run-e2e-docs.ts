@@ -12,6 +12,7 @@ runSuite({
   pagePathsEnv: 'DOCS_E2E_PAGE_PATHS',
   baseRefEnv: 'DOCS_E2E_BASE_REF',
   defaultBaseUrl: 'http://localhost:3001',
+  project: 'pages',
   resolveScope: resolveDocsScope,
   resolveAllPages: resolveAllDocsPages,
 }).catch((error) => {
